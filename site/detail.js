@@ -184,28 +184,57 @@ function defs(p) {
 const sep = (p, x, y, w) => `<rect x="${f(x)}" y="${f(y)}" width="${f(w)}" height="2" fill="url(#${p}sep)"/>`;
 
 // ---------- 点数の大きな数字 (公式画像の字形をベクトル化したもの) ----------
-function glyph(g, x, y, scale, kind, p) {
+function glyph(g, x, y, scale, kind, p, sx = 1, sy = 1, layer = "both") {
   const outFill = kind === "h100" ? `url(#${p}gr)` : `url(#${p}go)`;
   const inFill = kind === "ten" ? `url(#${p}gt)` : kind === "h100" ? "#ffffff" : `url(#${p}gi)`;
   const glow = kind === "h100" ? `url(#${p}gr)` : kind === "ten" ? "#d070e8" : "#e070ff";
-  return `<g transform="translate(${f(x)} ${f(y)}) scale(${scale})"><path d="${g.out}" fill="${glow}" opacity="1" filter="url(#${p}glow)"/><path d="${g.out}" fill="${kind === "digit" ? "#ff9cf8" : glow}" opacity=".75" filter="url(#${p}halo)"/><path d="${g.out}" fill="${outFill}"/><path d="${g.inn}" fill="${inFill}"/></g>`;
+  // layer: "out"=縁とぼかしだけ / "in"=中の白だけ / "both"=両方。100.000 は、隣の字の縁が白を削らないよう、全部の縁を描いてから 全部の白を重ねる
+  const outer = `<path d="${g.out}" fill="${glow}" opacity="1" filter="url(#${p}glow)"/><path d="${g.out}" fill="${kind === "digit" ? "#ff9cf8" : glow}" opacity=".75" filter="url(#${p}halo)"/><path d="${g.out}" fill="${outFill}"${kind === "h100" ? ` stroke="${outFill}" stroke-width="${H100.stroke}" stroke-linejoin="round"` : ""}/>`;
+  const inner = `<path d="${g.inn}" fill="${inFill}"/>`;
+  const body = layer === "out" ? outer : layer === "in" ? inner : outer + inner;
+  // 縦の倍率だけは、細かい値(小数3桁)のまま使う。f() は小数1桁に丸めるので、0.55 などが 0.5 か 0.6 に跳んでしまう。
+  // 横の倍率は、100.000 の幅を実測で合わせた値のため、あえて f() のままにしている(変えると幅が変わる)
+  return `<g transform="translate(${f(x)} ${f(y)}) scale(${f(scale * sx)} ${Math.round(scale * sy * 1000) / 1000})">${body}</g>`;
 }
+const SCORE_CELL_BIG = 77, SCORE_CELL_SMALL = 46;   // 整数部・小数部の、1桁の最小の幅(元の字形の幅。0=77/48, 6=77/47)
+// 100.000 の見た目の設定。字形の単位(元の画像の画素)で書く
+//   stroke: 虹色の縁取りに足す太さ(外側へ半分ずつ広がる)。字の間の隙間を、縁取りでつなぐ
+//   cell1:  「1」の最小の幅(0なら字の幅のまま。大きいほど、1の左右があく)
+//   pads:   「1 0 0 . 0 0 0」の各字の右に足す余白(マイナスで詰める)
+const H100 = { stroke: 10, cell1: 0, pads: [-2, -2, -12, 0, 0, 0, 0] };   // 「100」を点の側へ寄せ(-12)、縁取りが100と.000でつながるようにした。最後の0の後ろは余白なし(90点台と同じ隙間になる)
+// 100.000 の数字の並びの幅(px)。縁取り(stroke)の分も含めた外形が、99.999(9・9・点・9・9・9)の並びと同じ幅になるよう、
+// 横の倍率を決める。縦も、縁取りの分だけ大きくなるのを打ち消すよう縮める(字の縦の長さ100に stroke を足した長さを、100に戻す)。
+// 桁が1つ多く 画像の左にはみ出すので、余白(pads)を変えても、この幅に収まる
+// 縦: 縁取りが上下にはみ出すので、字を縦に縮めて、99.000 と上下の端をそろえる。H100_SY=縮める倍率、H100_DY=縦の位置の補正(字形の単位。マイナスで上へ)。並べて見比べて決めた
+const H100_SY = 0.94, H100_DY = -0.6;
+const H100_W = 194; // 99.999 の並び(9・9・点・9・9・9)の外形の幅に合わせた実測値。計算上は約190だが、ぼかしの縁が広がるので、実際に重ねて測って決めた
 function scoreSVG(r, p, xRight, yTop) {
   const A = ASSETS, S = 0.6, KERN = -2;
   const parts = [];
   if (num(r.totalPoint) >= 100) {
-    parts.push([A.h100, "h100"], [A.ten, "ten"]);
+    // 「100.000」の専用画像は字が詰まっているので使わず、ほかの点数と同じ字形を並べて、虹色の塗りだけをかける
+    // 縁取りが太いぶん 外形が大きくなるので、字を縮めて 99.999 と同じ大きさ(横幅と縦の長さ)に合わせる
+    const hp = [...[..."100"].map((c) => [A.digits[c], "h100", c === "1" ? H100.cell1 : 0]), [A.dot, "h100", 0], ...[..."000"].map((c) => [A.sdigits[c], "h100", 0])];
+    hp.forEach((pt, i) => { pt[4] = H100.pads[i]; });
+    const sx = H100_W / (S * (hp.reduce((s, pt) => s + Math.max(pt[0].w, pt[2]) + pt[4], 0) + H100.stroke));   // 縁取りは、並びの両端に stroke/2 ずつはみ出す
+    hp.forEach((pt) => { pt[3] = sx; pt[5] = H100_SY; });
+    parts.push(...hp, [A.ten, "ten"]);
   } else {
     const [ip, dp = "000"] = String(r.totalPoint).split(".");
-    for (const c of ip) parts.push([A.digits[c], "digit"]);
+    for (const c of ip) parts.push([A.digits[c], "digit", SCORE_CELL_BIG]);
     parts.push([A.dot, "digit"]);
-    for (const c of dp.padEnd(3, "0").slice(0, 3)) parts.push([A.sdigits[c], "digit"]);
+    for (const c of dp.padEnd(3, "0").slice(0, 3)) parts.push([A.sdigits[c], "digit", SCORE_CELL_SMALL]);
     parts.push([A.ten, "ten"]);
   }
-  const total = parts.reduce((s, [g]) => s + g.w * S + KERN, -KERN);
-  let x = xRight - total, out = "";
-  for (const [g, kind] of parts) { out += glyph(g, x, yTop, S, kind, p); x += g.w * S + KERN; }
-  return out;
+  // 数字の1桁ぶんの幅。細い字(1など)は、この幅まで広げて、字を真ん中に置く(等幅に近づける)。広い字(4など)はそのまま
+  const cell = ([g, , c = 0]) => Math.max(g.w, c);
+  const step = (pt) => (cell(pt) + (pt[4] ?? 0)) * S * (pt[3] ?? 1) + KERN;
+  const total = parts.reduce((s, pt) => s + step(pt), -KERN);
+  let x = xRight - total;
+  // 縦に縮めるときは、字の縦の真ん中(高さ100の半分)を動かさない
+  const placed = parts.map((pt) => { const [g, kind, , sx = 1, , sy = 1] = pt, at = [g, x + ((cell(pt) - g.w) / 2) * S * sx, yTop + ((100 * S) * (1 - sy)) / 2 + (sy < 1 ? H100_DY : 0), S, kind, p, sx, sy]; x += step(pt); return at; });
+  if (num(r.totalPoint) < 100) return placed.map((a) => glyph(...a)).join("");
+  return placed.map((a) => glyph(...a, "out")).join("") + placed.map((a) => glyph(...a, "in")).join("");   // 100.000: 全部の縁 → 全部の白
 }
 
 // ---------- レーダーチャート ----------
